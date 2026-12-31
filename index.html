@@ -16,7 +16,7 @@ button{cursor:pointer}nav button{border:0;background:none;white-space:nowrap}nav
 .sub{color:var(--sub);font-size:.9rem}.warn{color:var(--warn);font-weight:700}
 label{display:block;margin:10px 0;font-size:.9rem}label input,label select{display:block;width:100%;box-sizing:border-box;margin-top:4px}
 label input[type=checkbox]{width:auto}
-.bar{display:flex;gap:8px;flex-wrap:wrap}a{color:var(--accent)}.day{margin:12px 0 4px;font-weight:700;color:var(--ink)}.ev{background:var(--card);color:var(--ink);border-left:4px solid var(--accent);padding:6px 12px;margin:4px 0;overflow-wrap:anywhere}.ev.me{border-left-color:var(--warn)}.ev.sem{border-left-color:#7a5ab5}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
+.bar{display:flex;gap:8px;flex-wrap:wrap}a{color:var(--accent)}.day{margin:12px 0 4px;font-weight:700;color:var(--ink)}.ev{background:var(--card);color:var(--ink);border-left:4px solid var(--accent);padding:6px 12px;margin:4px 0;overflow-wrap:anywhere}.ev.me{border-left-color:var(--warn)}.ev.sem{border-left-color:#7a5ab5}.ev.etc{border-left-color:#8a8a2b}textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%;box-sizing:border-box}.chip{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px;text-decoration:none}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
 </style>
 </head>
 <body>
@@ -28,6 +28,7 @@ label input[type=checkbox]{width:auto}
 const app = document.getElementById('app');
 let db, tab = 'today';
 const T = {
+  todos:{label:'할 일', title:'title', sub:[], date:'due', fields:['title','due','done']},
   research:{label:'연구', title:'Paper', sub:['Journal','Coauthors','Status','Priority'], date:'Due Date (Goal)',
     fields:['No','Paper','Journal','Coauthors','Priority','Status','Submission','Due Date (Goal)','Link']},
   presentations:{label:'발표', title:'Paper', sub:['Institution / Conference','Date','Year'],
@@ -35,9 +36,10 @@ const T = {
   conferences:{label:'학회', title:'Conference', sub:['Paper / Topic','Submission Status','Location','Start Date'], date:'Due Date',
     fields:['Conference','Paper / Topic','Submission Status','Due Date','Invitation','Start Date','End Date','Location','Link / Notes']},
   prayers:{label:'기도', title:'request', sub:['name','category','prayer_date'],
-    fields:['prayer_date','name','request','category','answered']}
+    fields:['prayer_date','name','request','category','answered']},
+  calendars:{label:'캘린더', title:'name', sub:[], fields:['name','url']}
 };
-const KO = {prayer_date:'날짜', name:'이름', request:'기도제목', category:'구분', answered:'응답됨'};
+const KO = {title:'할 일', due:'마감일', done:'완료', url:'ICS 주소', prayer_date:'날짜', name:'이름', request:'기도제목', category:'구분', answered:'응답됨'};
 
 function el(tag, props, ...kids){
   const e = Object.assign(document.createElement(tag), props || {});
@@ -77,6 +79,7 @@ async function load(table){
 
 // 지난 항목이면 며칠 전인지(음수), 아니면 null
 function past(table, r){
+  if (table === 'todos') return r.done ? -1 : null;
   if (table === 'research') return isPublished(r) ? -(parseInt(r.Submission, 10) || 1) : null;
   if (table === 'presentations') {
     const n = daysTo(r.Date);
@@ -107,20 +110,88 @@ function card(table, r){
   const review = table === 'research' && /review/i.test(r.Status||'') && since !== null ? `심사 ${-since}일째` : '';
   const link = r.Link || r['Link / Notes'];
   return el('div', {className:'row', tabIndex:0, onclick:() => edit(table, r), onkeydown:e => e.key === 'Enter' && edit(table, r)},
-    el('div', {textContent:(r.answered ? '✓ ' : '') + (r[c.title] || '(제목 없음)')}),
+    el('div', {textContent:(r.answered || r.done ? '✓ ' : '') + (r[c.title] || '(제목 없음)')}),
     el('div', {className:'sub', textContent:info}),
     n !== null && el('div', {className:n >= 0 && n <= 14 ? 'warn' : 'sub', textContent:`${r[c.date]} (${dtext(n)})`}),
+    table === 'todos' && btn(r.done ? '되돌리기' : '완료', async e => {
+      e.stopPropagation();
+      const {error} = await db.from('todos').update({done:!r.done}).eq('id', r.id);
+      if (error) alert(error.message); else show();
+    }),
     review && el('div', {className:'sub', textContent:review}),
     /^https?:\/\//.test(link||'') && el('a', {href:link, target:'_blank', rel:'noopener', textContent:'링크 열기', onclick:e => e.stopPropagation()}));
 }
 
-async function calendar(box){
+const BOOKS = '창50 출40 레27 민36 신34 수24 삿21 룻4 삼상31 삼하24 왕상22 왕하25 대상29 대하36 스10 느13 에10 욥42 시150 잠31 전12 아8 사66 렘52 애5 겔48 단12 호14 욜3 암9 옵1 욘4 미7 나3 합3 습3 학2 슥14 말4 마28 막16 눅24 요21 행28 롬16 고전16 고후13 갈6 엡6 빌4 골4 살전5 살후3 딤전6 딤후4 딛3 몬1 히13 약5 벧전5 벧후3 요일5 요이1 요삼1 유1 계22';
+// 창세기부터 계시록까지 1년 1독
+function plan(date){
+  const all = BOOKS.split(' ').flatMap(x => { const [, b, n] = /^(\D+)(\d+)$/.exec(x); return Array.from({length:+n}, (_, i) => [b, i+1]); });
+  const i = Math.min(364, Math.round((date - new Date(date.getFullYear(), 0, 1)) / 864e5));
+  const part = all.slice(Math.floor(i * all.length / 365), Math.floor((i+1) * all.length / 365));
+  const groups = {};
+  for (const [b, c] of part) (groups[b] ||= []).push(c);
+  return Object.entries(groups).map(([b, c]) => `${b} ${c[0]}${c.length > 1 ? '-' + c[c.length-1] : ''}`).join(', ');
+}
+
+const CODES = 'GEN EXO LEV NUM DEU JOS JDG RUT 1SA 2SA 1KI 2KI 1CH 2CH EZR NEH EST JOB PSA PRO ECC SNG ISA JER LAM EZK DAN HOS JOL AMO OBA JON MIC NAM HAB ZEP HAG ZEC MAL MAT MRK LUK JHN ACT ROM 1CO 2CO GAL EPH PHP COL 1TH 2TH 1TI 2TI TIT PHM HEB JAS 1PE 2PE 1JN 2JN 3JN JUD REV'.split(' ');
+const VERSIONS = [[142,'RNKSV','새번역'], [97,'MSG','MSG']];
+// "창 1-3, 출 1" -> 장별 YouVersion 링크
+function chapterLinks(text, [id, v]){
+  const abbr = BOOKS.split(' ').map(x => x.replace(/\d+$/, ''));
+  const out = [];
+  for (const seg of String(text || '').split(',')) {
+    const m = /^\s*([가-힣]+)\s*(\d+)(?:\s*-\s*(\d+))?/.exec(seg);
+    const b = m ? abbr.indexOf(m[1]) : -1;
+    if (b < 0) continue;
+    const end = seg.includes(':') ? +m[2] : +(m[3] || m[2]);
+    for (let c = +m[2]; c <= end && out.length < 15; c++)
+      out.push({label:`${m[1]} ${c}`, url:`https://www.bible.com/ko/bible/${id}/${CODES[b]}.${c}.${v}`});
+  }
+  return out;
+}
+function linkBar(text){
+  if (!chapterLinks(text, VERSIONS[0]).length) return el('p', {className:'sub', textContent:'본문을 "창 1-3" 형식으로 적으면 링크가 생깁니다.'});
+  return el('div', null, ...VERSIONS.map(ver => el('p', {className:'bar'}, el('span', {className:'sub', textContent:ver[2]}),
+    ...chapterLinks(text, ver).map(l => el('a', {className:'chip', href:l.url, target:'_blank', rel:'noopener', textContent:l.label})))));
+}
+
+async function bible(body, day){
+  const rows = await load('bible_log');
+  const r = rows.find(x => x.day === day) || {};
+  const [y, m, d] = day.split('-');
+  const pick = el('input', {type:'date', value:day, onchange:() => pick.value && bible(body, pick.value)});
+  const passage = el('input', {value:r.passage ?? plan(new Date(y, m-1, d))});
+  const done = el('input', {type:'checkbox', checked:!!r.done});
+  let links = linkBar(passage.value);
+  const redraw = () => { const n = linkBar(passage.value); links.replaceWith(n); links = n; };
+  passage.oninput = redraw;
+  const note = el('textarea', {rows:6, value:r.note || ''});
+  const out = el('p', {className:'sub'});
+  const save = btn('저장', async () => {
+    const {error} = await db.from('bible_log').upsert({day, passage:passage.value, done:done.checked, note:note.value || null}, {onConflict:'day'});
+    if (error) out.textContent = '저장하지 못했습니다: ' + error.message;
+    else { await bible(body, day); body.append(el('p', {className:'sub', textContent:'저장했습니다.'})); }
+  });
+  const count = rows.filter(x => x.done && x.day.startsWith(y)).length;
+  body.replaceChildren(
+    el('p', {textContent:`${y}년 ${count}일 읽음 (${Math.round(count / 3.65)}%)`}),
+    el('label', null, '날짜', pick), el('label', null, '본문', passage),
+    links,
+    el('label', null, done, ' 읽음'), el('label', null, '묵상', note), save, out,
+    el('h2', {textContent:'지난 묵상'}),
+    ...rows.filter(x => x.note).sort((a,b) => b.day.localeCompare(a.day)).slice(0, 20).map(x =>
+      el('div', {className:'row', onclick:() => bible(body, x.day)},
+        el('div', {className:'sub', textContent:`${x.day}  ${x.passage || ''}`}), el('div', {textContent:x.note}))));
+}
+
+async function calendar(box, todos){
   const from = today(), to = today(); to.setDate(to.getDate() + 7);
-  const {data, error} = await db.functions.invoke('calendar', {body:{from:from.toISOString(), to:to.toISOString()}});
-  if (error) { box.textContent = '일정을 불러오지 못했습니다: ' + error.message; return; }
+  const {data:res, error} = await db.functions.invoke('calendar', {body:{from:from.toISOString(), to:to.toISOString()}});
   const local = s => { const [y,m,d] = s.split('-'); return new Date(y, m-1, d); };
   const hm = d => d.toLocaleTimeString('ko-KR', {hour:'2-digit', minute:'2-digit'});
-  const items = data.events.map(e => ({...e, s:e.allDay ? local(e.start) : new Date(e.start), e:e.allDay ? local(e.end) : new Date(e.end)}))
+  const data = error ? {events:[], failed:['전체']} : res;
+  const tasks = todos.filter(t => !t.done && t.due).map(t => ({title:'☐ ' + t.title, allDay:true, start:t.due, end:t.due, source:'할 일', location:'', todo:t}));
+  const items = [...data.events, ...tasks].map(e => ({...e, s:e.allDay ? local(e.start) : new Date(e.start), e:e.todo ? local(e.end) : e.allDay ? local(e.end) : new Date(e.end)}))
     .sort((a,b) => (b.allDay - a.allDay) || (a.s - b.s));
   const out = [];
   if (data.failed.length) out.push(el('p', {className:'warn', textContent:data.failed.join(', ') + ' 캘린더를 읽지 못했습니다.'}));
@@ -131,7 +202,7 @@ async function calendar(box){
     if (!list.length && i) continue;
     out.push(el('div', {className:'day', textContent:day.toLocaleDateString('ko-KR', {month:'long', day:'numeric', weekday:'short'}) + (i ? '' : ' (오늘)')}));
     if (!list.length) out.push(el('p', {className:'sub', textContent:'일정이 없습니다.'}));
-    for (const x of list) out.push(el('div', {className:'ev ' + ({'개인':'me', '세미나':'sem'}[x.source] || '')},
+    for (const x of list) out.push(el('div', {className:'ev ' + ({'학교':'', '개인':'me', '세미나':'sem'}[x.source] ?? 'etc'), onclick:() => x.todo && edit('todos', x.todo)},
       el('div', {textContent:x.title}),
       el('div', {className:'sub', textContent:[x.allDay ? '종일' : `${hm(x.s)} - ${hm(x.e)}`, x.source, x.location].filter(Boolean).join(', ')})));
   }
@@ -140,22 +211,30 @@ async function calendar(box){
 
 async function show(){
   const nav = el('nav', null, btn('오늘', () => {tab='today'; show();}, tab==='today'?'on':''),
+    btn('성경', () => {tab='bible'; show();}, tab==='bible'?'on':''),
     ...Object.keys(T).map(k => btn(T[k].label, () => {tab=k; show();}, tab===k?'on':'')),
     btn('로그아웃', async () => { await db.auth.signOut(); login(); }));
   const body = el('div', {textContent:'불러오는 중…'});
   app.replaceChildren(nav, body);
   const mine = tab;
   try {
-    if (mine === 'today') {
-      const [res, conf, pray] = await Promise.all(['research','conferences','prayers'].map(load));
+    if (mine === 'bible') await bible(body, iso(new Date()));
+    else if (mine === 'today') {
+      const [res, conf, pray, todos, log] = await Promise.all(['research','conferences','prayers','todos','bible_log'].map(load));
+      const read = log.find(x => x.day === iso(new Date()));
+      const late = todos.filter(t => !t.done && t.due && daysTo(t.due) < 0);
       const due = [...res.filter(r => !isPublished(r)).map(r => ['research', r]), ...conf.map(r => ['conferences', r])]
         .map(([t, r]) => [t, r, daysTo(r[T[t].date])])
         .filter(x => x[2] !== null && x[2] >= 0 && x[2] <= 60).sort((a,b) => a[2]-b[2]);
       const open = pray.filter(p => !p.answered).slice(-3);
       const cal = el('div', {className:'sub', textContent:'일정 불러오는 중…'});
-      calendar(cal).catch(e => cal.textContent = '일정을 불러오지 못했습니다: ' + e.message);
+      calendar(cal, todos).catch(e => cal.textContent = '일정을 불러오지 못했습니다: ' + e.message);
       body.replaceChildren(
+        ...(late.length ? [el('h2', {textContent:'지난 할 일'}), ...late.map(t => card('todos', t))] : []),
         el('h2', {textContent:'일정'}), cal,
+        el('h2', {textContent:'성경'}),
+        linkBar(read?.passage || plan(today())),
+        btn(read?.done ? '✓ 읽음, 묵상 보기' : '읽음 체크와 묵상 쓰기', () => {tab='bible'; show();}),
         el('h2', {textContent:'60일 안의 마감'}),
         ...(due.length ? due.map(x => card(x[0], x[1])) : [el('p', {className:'sub', textContent:'예정된 마감이 없습니다.'})]),
         el('h2', {textContent:'기도제목'}),
@@ -175,7 +254,7 @@ async function show(){
         el('p', {className:'sub', textContent:'항목을 누르면 수정할 수 있습니다.'}),
         el('div', {className:'bar'}, btn('추가', () => edit(mine, {})), btn('CSV 내려받기', () => backup(mine, rows))),
         ...(now.length ? now.map(r => card(mine, r)) : [el('p', {className:'sub', textContent:'표시할 항목이 없습니다.'})]),
-        old.length && el('details', null, el('summary', {textContent:`${mine === 'research' ? 'Published' : '지난 항목'} ${old.length}개`}), ...old.map(r => card(mine, r))) || '');
+        old.length && el('details', null, el('summary', {textContent:`${{research:'Published', todos:'완료'}[mine] || '지난 항목'} ${old.length}개`}), ...old.map(r => card(mine, r))) || '');
     }
   } catch (e) { body.textContent = '불러오지 못했습니다: ' + e.message; }
 }
@@ -187,8 +266,8 @@ function edit(table, row){
     if (k === 'category') {
       i = el('select', null, ...['개인','목장'].map(v => el('option', {textContent:v})));
       i.value = row[k] || '개인';
-    } else if (k === 'answered') i = el('input', {type:'checkbox', checked:!!row[k]});
-    else i = el('input', {type:k === 'prayer_date' ? 'date' : 'text', required:k === 'request' || k === 'prayer_date',
+    } else if (k === 'answered' || k === 'done') i = el('input', {type:'checkbox', checked:!!row[k]});
+    else i = el('input', {type:k === 'prayer_date' || k === 'due' ? 'date' : 'text', required:['request','prayer_date','title','url'].includes(k) || (table === 'calendars' && k === 'name'),
       value:row[k] ?? (k === 'prayer_date' ? iso(new Date()) : '')});
     inputs[k] = i;
     return el('label', null, KO[k] || k, i);
