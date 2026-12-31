@@ -16,7 +16,7 @@ button{cursor:pointer}nav button{border:0;background:none;white-space:nowrap}nav
 .sub{color:var(--sub);font-size:.9rem}.warn{color:var(--warn);font-weight:700}
 label{display:block;margin:10px 0;font-size:.9rem}label input,label select{display:block;width:100%;box-sizing:border-box;margin-top:4px}
 label input[type=checkbox]{width:auto}
-.bar{display:flex;gap:8px;flex-wrap:wrap}a{color:var(--accent)}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
+.bar{display:flex;gap:8px;flex-wrap:wrap}a{color:var(--accent)}.day{margin:12px 0 4px;font-weight:700;color:var(--ink)}.ev{background:var(--card);color:var(--ink);border-left:4px solid var(--accent);padding:6px 12px;margin:4px 0;overflow-wrap:anywhere}.ev.me{border-left-color:var(--warn)}.ev.sem{border-left-color:#7a5ab5}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
 </style>
 </head>
 <body>
@@ -114,6 +114,30 @@ function card(table, r){
     /^https?:\/\//.test(link||'') && el('a', {href:link, target:'_blank', rel:'noopener', textContent:'링크 열기', onclick:e => e.stopPropagation()}));
 }
 
+async function calendar(box){
+  const from = today(), to = today(); to.setDate(to.getDate() + 7);
+  const {data, error} = await db.functions.invoke('calendar', {body:{from:from.toISOString(), to:to.toISOString()}});
+  if (error) { box.textContent = '일정을 불러오지 못했습니다: ' + error.message; return; }
+  const local = s => { const [y,m,d] = s.split('-'); return new Date(y, m-1, d); };
+  const hm = d => d.toLocaleTimeString('ko-KR', {hour:'2-digit', minute:'2-digit'});
+  const items = data.events.map(e => ({...e, s:e.allDay ? local(e.start) : new Date(e.start), e:e.allDay ? local(e.end) : new Date(e.end)}))
+    .sort((a,b) => (b.allDay - a.allDay) || (a.s - b.s));
+  const out = [];
+  if (data.failed.length) out.push(el('p', {className:'warn', textContent:data.failed.join(', ') + ' 캘린더를 읽지 못했습니다.'}));
+  for (let i = 0; i < 7; i++) {
+    const day = today(); day.setDate(day.getDate() + i);
+    const next = new Date(day); next.setDate(next.getDate() + 1);
+    const list = items.filter(x => x.s < next && (x.e > day || x.s >= day));
+    if (!list.length && i) continue;
+    out.push(el('div', {className:'day', textContent:day.toLocaleDateString('ko-KR', {month:'long', day:'numeric', weekday:'short'}) + (i ? '' : ' (오늘)')}));
+    if (!list.length) out.push(el('p', {className:'sub', textContent:'일정이 없습니다.'}));
+    for (const x of list) out.push(el('div', {className:'ev ' + ({'개인':'me', '세미나':'sem'}[x.source] || '')},
+      el('div', {textContent:x.title}),
+      el('div', {className:'sub', textContent:[x.allDay ? '종일' : `${hm(x.s)} - ${hm(x.e)}`, x.source, x.location].filter(Boolean).join(', ')})));
+  }
+  box.replaceChildren(...out);
+}
+
 async function show(){
   const nav = el('nav', null, btn('오늘', () => {tab='today'; show();}, tab==='today'?'on':''),
     ...Object.keys(T).map(k => btn(T[k].label, () => {tab=k; show();}, tab===k?'on':'')),
@@ -128,8 +152,10 @@ async function show(){
         .map(([t, r]) => [t, r, daysTo(r[T[t].date])])
         .filter(x => x[2] !== null && x[2] >= 0 && x[2] <= 60).sort((a,b) => a[2]-b[2]);
       const open = pray.filter(p => !p.answered).slice(-3);
+      const cal = el('div', {className:'sub', textContent:'일정 불러오는 중…'});
+      calendar(cal).catch(e => cal.textContent = '일정을 불러오지 못했습니다: ' + e.message);
       body.replaceChildren(
-        el('p', {textContent:new Date().toLocaleDateString('ko-KR', {dateStyle:'full'})}),
+        el('h2', {textContent:'일정'}), cal,
         el('h2', {textContent:'60일 안의 마감'}),
         ...(due.length ? due.map(x => card(x[0], x[1])) : [el('p', {className:'sub', textContent:'예정된 마감이 없습니다.'})]),
         el('h2', {textContent:'기도제목'}),
