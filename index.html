@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YG Life Organizer</title>
+<style>
+:root{--bg:#eef2f0;--card:#fff;--ink:#17261f;--sub:#5b6b63;--line:#cfd9d3;--accent:#1f5c46;--warn:#a5481c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101a16;--card:#18241f;--ink:#e6eee9;--sub:#9db0a6;--line:#2d3d35;--accent:#7cc3a4;--warn:#f0a074;color-scheme:dark}}
+body{margin:0 auto;max-width:640px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+h1{font:600 1.5rem Georgia,serif;margin:8px 0}h2{font-size:1.05rem;margin:24px 0 8px}
+nav{display:flex;gap:4px;overflow-x:auto;border-bottom:2px solid var(--line);margin-bottom:12px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+button{cursor:pointer}nav button{border:0;background:none;white-space:nowrap}nav .on{color:var(--accent);font-weight:700;box-shadow:inset 0 -3px var(--accent)}
+.row{background:var(--card);border-left:4px solid var(--accent);padding:10px 12px;margin:8px 0;cursor:pointer;overflow-wrap:anywhere}
+.sub{color:var(--sub);font-size:.9rem}.warn{color:var(--warn);font-weight:700}
+label{display:block;margin:10px 0;font-size:.9rem}label input,label select{display:block;width:100%;box-sizing:border-box;margin-top:4px}
+label input[type=checkbox]{width:auto}
+.bar{display:flex;gap:8px;flex-wrap:wrap}a{color:var(--accent)}
+</style>
+</head>
+<body>
+<h1>YG Life Organizer</h1>
+<main id="app">불러오는 중…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ▼▼ 이 두 줄만 바꾸세요 ▼▼
+const SUPABASE_URL = 'https://hzxjastbthmjvwkubjii.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_hhV-_Q6kfE5cnYp_eOCJtQ_ZJh6T3jr';
+// ▲▲ secret / service_role 키는 절대 넣지 마세요 ▲▲
+
+const app = document.getElementById('app');
+let db, tab = 'today';
+const T = {
+  research:{label:'연구', title:'Paper', sub:['Journal','Coauthors','Status','Priority'], date:'Due Date (Goal)',
+    fields:['No','Paper','Journal','Coauthors','Priority','Status','Submission','Due Date (Goal)','Link']},
+  presentations:{label:'발표', title:'Paper', sub:['Institution / Conference','Date','Year'],
+    fields:['Year','Paper','Institution / Conference','Date']},
+  conferences:{label:'학회', title:'Conference', sub:['Paper / Topic','Submission Status','Location','Start Date'], date:'Due Date',
+    fields:['Conference','Paper / Topic','Submission Status','Due Date','Invitation','Start Date','End Date','Location','Link / Notes']},
+  prayers:{label:'기도', title:'request', sub:['name','category','prayer_date'],
+    fields:['prayer_date','name','request','category','answered']}
+};
+const KO = {prayer_date:'날짜', name:'이름', request:'기도제목', category:'구분', answered:'응답됨'};
+
+function el(tag, props, ...kids){
+  const e = Object.assign(document.createElement(tag), props || {});
+  e.append(...kids.filter(Boolean)); return e;
+}
+const btn = (text, onclick, cls) => el('button', {type:'button', textContent:text, onclick, className:cls||''});
+const today = () => { const d = new Date(); d.setHours(0,0,0,0); return d; };
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+function daysTo(s){
+  let m, d;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s||''))) d = new Date(m[1], m[2]-1, m[3]);
+  else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s||''))) d = new Date(m[3], m[1]-1, m[2]);
+  return d ? Math.round((d - today()) / 864e5) : null;
+}
+const dtext = n => n === 0 ? '오늘 마감' : n > 0 ? `${n}일 남음` : `${-n}일 지남`;
+
+function login(msg){
+  const email = el('input', {type:'email', autocomplete:'username', required:true});
+  const pw = el('input', {type:'password', autocomplete:'current-password', required:true});
+  const out = el('p', {className:'warn', textContent:msg||''});
+  const form = el('form', null, el('label', null, '이메일', email), el('label', null, '비밀번호', pw),
+    el('button', {textContent:'로그인'}), out);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await db.auth.signInWithPassword({email:email.value, password:pw.value});
+    if (error) out.textContent = '로그인하지 못했습니다: ' + error.message; else show();
+  };
+  app.replaceChildren(form);
+}
+
+async function load(table){
+  const {data, error} = await db.from(table).select('*').order('id');
+  if (error) throw error;
+  return data;
+}
+
+function card(table, r){
+  const c = T[table], n = c.date ? daysTo(r[c.date]) : null, s = r['Submission'], since = daysTo(s);
+  const info = c.sub.map(k => r[k]).filter(Boolean).join(', ');
+  const review = table === 'research' && /review/i.test(r.Status||'') && since !== null ? `심사 ${-since}일째` : '';
+  const link = r.Link || r['Link / Notes'];
+  return el('div', {className:'row', tabIndex:0, onclick:() => edit(table, r), onkeydown:e => e.key === 'Enter' && edit(table, r)},
+    el('div', {textContent:(r.answered ? '✓ ' : '') + (r[c.title] || '(제목 없음)')}),
+    el('div', {className:'sub', textContent:info}),
+    n !== null && el('div', {className:n >= 0 && n <= 14 ? 'warn' : 'sub', textContent:`${r[c.date]} (${dtext(n)})`}),
+    review && el('div', {className:'sub', textContent:review}),
+    /^https?:\/\//.test(link||'') && el('a', {href:link, target:'_blank', rel:'noopener', textContent:'링크 열기', onclick:e => e.stopPropagation()}));
+}
+
+async function show(){
+  const nav = el('nav', null, btn('오늘', () => {tab='today'; show();}, tab==='today'?'on':''),
+    ...Object.keys(T).map(k => btn(T[k].label, () => {tab=k; show();}, tab===k?'on':'')),
+    btn('로그아웃', async () => { await db.auth.signOut(); login(); }));
+  const body = el('div', {textContent:'불러오는 중…'});
+  app.replaceChildren(nav, body);
+  const mine = tab;
+  try {
+    if (mine === 'today') {
+      const [res, conf, pray] = await Promise.all(['research','conferences','prayers'].map(load));
+      const due = [...res.map(r => ['research', r]), ...conf.map(r => ['conferences', r])]
+        .map(([t, r]) => [t, r, daysTo(r[T[t].date])])
+        .filter(x => x[2] !== null && x[2] >= 0 && x[2] <= 60).sort((a,b) => a[2]-b[2]);
+      const open = pray.filter(p => !p.answered).slice(-3);
+      body.replaceChildren(
+        el('p', {textContent:new Date().toLocaleDateString('ko-KR', {dateStyle:'full'})}),
+        el('h2', {textContent:'60일 안의 마감'}),
+        ...(due.length ? due.map(x => card(x[0], x[1])) : [el('p', {className:'sub', textContent:'예정된 마감이 없습니다.'})]),
+        el('h2', {textContent:'기도제목'}),
+        ...(open.length ? open.map(p => card('prayers', p)) : [el('p', {className:'sub', textContent:'기도 탭에서 첫 제목을 추가하세요.'})]));
+    } else {
+      const rows = await load(mine), c = T[mine];
+      if (c.date) rows.sort((a,b) => {
+        const key = r => { const n = daysTo(r[c.date]); return n === null ? 1e6 : n < 0 ? 1e5 - n : n; };
+        return key(a) - key(b);
+      });
+      if (mine === 'prayers') rows.reverse();
+      body.replaceChildren(
+        el('div', {className:'bar'}, btn('추가', () => edit(mine, {})), btn('CSV 백업', () => backup(mine, rows))),
+        ...(rows.length ? rows.map(r => card(mine, r)) : [el('p', {className:'sub', textContent:'아직 항목이 없습니다. 추가를 누르세요.'})]));
+    }
+  } catch (e) { body.textContent = '불러오지 못했습니다: ' + e.message; }
+}
+
+function edit(table, row){
+  const inputs = {};
+  const labels = T[table].fields.map(k => {
+    let i;
+    if (k === 'category') {
+      i = el('select', null, ...['개인','목장'].map(v => el('option', {textContent:v})));
+      i.value = row[k] || '개인';
+    } else if (k === 'answered') i = el('input', {type:'checkbox', checked:!!row[k]});
+    else i = el('input', {type:k === 'prayer_date' ? 'date' : 'text', required:k === 'request' || k === 'prayer_date',
+      value:row[k] ?? (k === 'prayer_date' ? iso(new Date()) : '')});
+    inputs[k] = i;
+    return el('label', null, KO[k] || k, i);
+  });
+  const out = el('p', {className:'warn'});
+  const del = row.id && btn('삭제', async () => {
+    if (del.textContent === '삭제') { del.textContent = '한 번 더 누르면 삭제'; return; }
+    const {error} = await db.from(table).delete().eq('id', row.id);
+    if (error) out.textContent = error.message; else show();
+  }, 'warn');
+  const form = el('form', null, ...labels,
+    el('div', {className:'bar'}, el('button', {textContent:'저장'}), btn('취소', show), del), out);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const v = {};
+    for (const [k, i] of Object.entries(inputs)) v[k] = i.type === 'checkbox' ? i.checked : (i.value.trim() || null);
+    const q = row.id ? db.from(table).update(v).eq('id', row.id) : db.from(table).insert(v);
+    const {error} = await q;
+    if (error) out.textContent = '저장하지 못했습니다: ' + error.message; else show();
+  };
+  app.replaceChildren(form);
+  scrollTo(0, 0);
+}
+
+function backup(table, rows){
+  const keys = T[table].fields;
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = [keys, ...rows.map(r => keys.map(k => r[k]))].map(a => a.map(q).join(',')).join('\n');
+  el('a', {href:URL.createObjectURL(new Blob(['\ufeff' + csv], {type:'text/csv'})), download:`${table}-${iso(new Date())}.csv`}).click();
+}
+
+(async () => {
+  if (!window.supabase || SUPABASE_URL.startsWith('PASTE')) {
+    app.textContent = 'index.html의 SUPABASE_URL과 SUPABASE_KEY를 채워 주세요.'; return;
+  }
+  db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  const {data} = await db.auth.getSession();
+  data.session ? show() : login();
+})();
+</script>
+</body>
+</html>
