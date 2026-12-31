@@ -16,7 +16,7 @@ button{cursor:pointer}nav button{border:0;background:none;white-space:nowrap}nav
 .sub{color:var(--sub);font-size:.9rem}.warn{color:var(--warn);font-weight:700}
 label{display:block;margin:10px 0;font-size:.9rem}label input,label select{display:block;width:100%;box-sizing:border-box;margin-top:4px}
 label input[type=checkbox]{width:auto}
-.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}a{color:var(--accent)}.day{margin:12px 0 4px;font-weight:700;color:var(--ink)}.ev{background:var(--card);color:var(--ink);border-left:4px solid var(--accent);padding:6px 12px;margin:4px 0;overflow-wrap:anywhere}.ev.me{border-left-color:var(--warn)}.ev.sem{border-left-color:#7a5ab5}.ev.etc{border-left-color:#8a8a2b}textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%;box-sizing:border-box}.chip{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px;text-decoration:none}.subnav{border-bottom:1px solid var(--line);margin-top:-8px;font-size:.9rem}progress{width:100%;accent-color:var(--accent)}.month{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.daycell{padding:8px 0}.daycell.read{background:var(--accent);color:var(--bg)}.daycell small{display:block;font-size:.65rem}.daycell.now{outline:2px solid var(--warn)}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}a{color:var(--accent)}.day{margin:12px 0 4px;font-weight:700;color:var(--ink)}.ev{background:var(--card);color:var(--ink);border-left:4px solid var(--accent);padding:6px 12px;margin:4px 0;overflow-wrap:anywhere}.ev.me{border-left-color:var(--warn)}.ev.sem{border-left-color:#7a5ab5}.ev.etc{border-left-color:#8a8a2b}textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%;box-sizing:border-box}.chip{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px;text-decoration:none}.subnav{border-bottom:1px solid var(--line);margin-top:-8px;font-size:.9rem}progress{width:100%;accent-color:var(--accent)}.month{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.daycell{padding:8px 0}.daycell.read{background:var(--accent);color:var(--bg)}.daycell small{display:block;font-size:.65rem}.daycell.now{outline:2px solid var(--warn)}.handle{float:right;cursor:grab;touch-action:none;font-size:1.5rem;padding:0 8px;color:var(--sub)}summary{cursor:pointer;margin-top:20px;color:var(--sub)}
 .mcal-head{display:flex;justify-content:space-between;align-items:center;margin:12px 0 8px}
 .mcal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .mcal-dow{background:var(--bg);text-align:center;font-size:.8rem;font-weight:700;padding:6px 2px;color:var(--sub)}
@@ -29,9 +29,10 @@ label input[type=checkbox]{width:auto}
 </style>
 </head>
 <body>
-<h1>YG Life Organizer <small class="sub">v1.005</small></h1>
+<h1>YG Life Organizer <small class="sub">v1.007</small></h1>
 <main id="app">불러오는 중…</main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 <script src="config.js"></script>
 <script>
 const app = document.getElementById('app');
@@ -406,6 +407,21 @@ async function monthlyCalendar(box, targetDate){
 const MENU = [['오늘','today'], ['할 일','todos'], ['영성생활',['bible','tracker','prayers']], ['연구',['research','presentations','conferences']], ['통근','commute'], ['캘린더','calendars']];
 const NAMES = {bible:'성경', tracker:'통독표'};
 
+function sortable(table, rows){
+  const list = el('div', null, ...rows.map(r => {
+    const c = card(table, r);
+    c.dataset.id = r.id;
+    c.prepend(el('span', {className:'handle', textContent:'≡', title:'끌어서 순서 바꾸기', onclick:e => e.stopPropagation()}));
+    return c;
+  }));
+  if (window.Sortable) new Sortable(list, {handle:'.handle', animation:150, onEnd:async () => {
+    const results = await Promise.all([...list.children].map((c, i) => db.from(table).update({sort_order:i}).eq('id', c.dataset.id)));
+    const failed = results.find(x => x.error);
+    if (failed) { alert('순서를 저장하지 못했습니다: ' + failed.error.message); show(); }
+  }});
+  return list;
+}
+
 async function show(){
   const go = k => () => { tab = k; show(); };
   const group = MENU.find(([, v]) => Array.isArray(v) && v.includes(tab));
@@ -449,6 +465,8 @@ async function show(){
       });
       if (mine === 'prayers') rows.reverse();
       if (mine === 'research') rows.sort((a,b) => rank(a.Priority) - rank(b.Priority));
+      // 끌어서 정한 순서가 있으면 우선. 새 논문은 맨 아래
+      if (mine === 'research' || mine === 'conferences') rows.sort((a,b) => (a.sort_order ?? 1e9) - (b.sort_order ?? 1e9));
       const old = rows.filter(r => past(mine, r) !== null);
       if (mine !== 'research') old.sort((a,b) => past(mine, b) - past(mine, a));
       const now = rows.filter(r => past(mine, r) === null);
@@ -460,7 +478,12 @@ async function show(){
         ...(mcalBox ? [el('h2', {textContent:'월간 캘린더'}), mcalBox, el('h2', {textContent:'구독 중인 캘린더 목록'})] : []),
         el('p', {className:'sub', textContent:'항목을 누르면 수정할 수 있습니다.'}),
         el('div', {className:'bar'}, btn('추가', () => edit(mine, {})), btn('CSV 내려받기', () => backup(mine, rows))),
-        ...(now.length ? now.map(r => card(mine, r)) : [el('p', {className:'sub', textContent:'표시할 항목이 없습니다.'})]),
+        (mine === 'research' || mine === 'conferences') && btn(mine === 'research' ? 'Priority 순으로 되돌리기' : '마감일 순으로 되돌리기', async () => {
+          if (!confirm('끌어서 정한 순서를 지울까요?')) return;
+          const {error} = await db.from(mine).update({sort_order:null}).not('sort_order', 'is', null);
+          if (error) alert(error.message); else show();
+        }) || '',
+        ...(now.length ? (mine === 'research' || mine === 'conferences' ? [sortable(mine, now)] : now.map(r => card(mine, r))) : [el('p', {className:'sub', textContent:'표시할 항목이 없습니다.'})]),
         old.length && el('details', null, el('summary', {textContent:`${{research:'Published', todos:'완료'}[mine] || '지난 항목'} ${old.length}개`}), ...old.map(r => card(mine, r))) || '');
     }
   } catch (e) { body.textContent = '불러오지 못했습니다: ' + e.message; }
